@@ -1,0 +1,4 @@
+# ColorOS x86 PC (2026-11-28): 機器が見つかったら、その機器のドライバーを読み込む (一般の Linux の udev と同じ動き)。
+# ueventd が uevent の MODALIAS を /odm/lib/modules・/vendor/lib/modules の modules.alias で引いて読み込む。
+# 起動時の一斉の確認 (coldboot) の分も含む。81_build_pc_images.sh が /odm/etc/ueventd.rc に置く
+modalias_handling enabled

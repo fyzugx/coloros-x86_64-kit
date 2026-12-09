@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- アプリ「画面の大きさ」の文 (日本語) -->
+<resources>
+    <string name="app_name">画面の大きさ</string>
+
+    <string name="scale_title">拡大/縮小</string>
+    <string name="scale_note" formatted="false">文字・ボタン・アプリなど、画面に出るものの大きさです。100% は、この画面の解像度に合わせた標準の大きさです（どの解像度でも見た目の大きさがそろいます）。ホーム画面のアイコンの大きさは変わりません。</string>
+    <string name="scale_plus">＋</string>
+    <string name="scale_reset" formatted="false">100% に戻す</string>
+    <string name="scale_keys" formatted="false">キーボードでも変えられます: Ctrl + Alt + ＋ で拡大、Ctrl + Alt + − で縮小、Ctrl + Alt + 0 で 100%。Ctrl + Alt を押しながらマウスのホイールを回しても変わります。</string>
+
+    <string name="res_title">描画の解像度</string>
+    <string name="res_auto_button">自動に戻す</string>
+    <string name="reboot_now">今すぐ再起動する</string>
+    <string name="res_note">Android が画面を描く細かさです。画面の解像度と違うときは、画面いっぱいに拡大・縮小して映します。低くすると動きが軽くなりますが少しぼやけ、高くすると細かくなりますが重くなります。文字やボタンの大きさは変わりません。変えると次の起動から使います（ホーム画面も合わせるため）。自動: GPU で描くときは画面と同じ、CPU で描くときは大きな画面を 1920 × 1200 以下で描きます。</string>
+    <string name="res_pending">次の起動から %1$d × %2$d で描きます（今は %3$d × %4$d）</string>
+    <string name="res_same">画面と同じ（拡大・縮小なし）</string>
+    <string name="res_up">画面の %1$d%%（画面に合わせて拡大して映す）</string>
+    <string name="res_down">画面の %1$d%%（画面に合わせて縮小して映す）</string>
+    <string name="res_auto">自動 ・ %1$s</string>
+    <string name="res_auto_cpu">%1$s。CPU で描くので軽くしています</string>
+
+    <string name="info">画面: %1$d × %2$d（%3$s）・ 密度 %4$s dpi（100%% は %5$s dpi）</string>
+    <string name="drawn_gpu">GPU で描画</string>
+    <string name="drawn_cpu">CPU で描画</string>
+    <string name="error_failed">変えられませんでした: %1$s</string>
+    <string name="error_service">画面の設定のサービス (cxdisplay) につながりません: %1$s</string>
+
+    <string name="osd_scale">画面の拡大/縮小: %1$d%%</string>
+</resources>

@@ -1,0 +1,38 @@
+#!/bin/bash
+# ColorOS x86 PC (2026-11-28): Linux (Debian) のデスクトップ全体を始める (chroot の中で root として動く。/odm/bin/cxlinux.sh が
+# cx-base のあとに呼ぶ)。アプリ「Linux」の一覧の「デスクトップ」から開くもの。
+#   cx-session <幅> <高さ> <Android のアプリの uid> <dpi>
+# Xvnc (TigerVNC。画面を持たない X サーバー) を画面 :1 で、UNIX ソケット /tmp/.cxvnc/vnc.sock だけで受け付けるように動かし
+# (ネットワークの口は開けない)、そのソケットを Android のアプリ (Linux) の uid だけが開けるようにする。
+# その上で利用者 user の XFCE を動かす (D-Bus のセッションと日本語入力は cx-base のものを共有する)。
+# 止めるのは cx-app-session close desktop (記録 /tmp/.cxapps/desktop.*)
+set -u
+umask 022
+W=${1:-1920} H=${2:-1080} APP_UID=${3:-0} DPI=${4:-96}
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8   # the user's programs take LANG from /run/cxlinux.env
+SOCK=/tmp/.cxvnc/vnc.sock
+ST=/tmp/.cxapps
+mkdir -p "$ST"
+if [ -f "$ST/desktop.xpid" ] && kill -0 "$(cat "$ST/desktop.xpid")" 2>/dev/null && [ -S "$SOCK" ]; then
+  echo "state=running"
+  echo "sock=$SOCK"
+  exit 0
+fi
+rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 "$SOCK"
+Xvnc :1 -geometry "${W}x${H}" -depth 24 -dpi "$DPI" -SecurityTypes None -rfbunixpath "$SOCK" \
+  -rfbunixmode 0600 -rfbport -1 -nolisten tcp -localhost -AlwaysShared -desktop Linux \
+  < /dev/null > /tmp/.cxvnc/Xvnc.log 2>&1 &
+XPID=$!
+for i in $(seq 1 100); do
+  [ -S "$SOCK" ] && [ -S /tmp/.X11-unix/X1 ] && break
+  sleep 0.1
+done
+[ -S "$SOCK" ] || { echo "error=Xvnc did not start"; tail -5 /tmp/.cxvnc/Xvnc.log; exit 1; }
+# アプリだけが開けるように (ソケットの持ち主をアプリの uid にする)
+chown "$APP_UID" "$SOCK"
+echo "$XPID" > "$ST/desktop.xpid"
+echo 1 > "$ST/desktop.display"
+# 利用者のデスクトップ (XFCE)。出力は呼び出し元 (cxlinux.sh の $(...)) に残さない (残すと、デスクトップが終わるまで呼び出し元が返らない)
+su user -s /bin/bash -c /usr/local/bin/cx-desktop < /dev/null > /tmp/.cxvnc/xfce.log 2>&1 &
+echo "state=running"
+echo "sock=$SOCK"

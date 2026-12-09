@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- アプリ「Linux」の文 (英語。Android の言語が日本語なら values-ja を使う。2026-12-03) -->
+<resources>
+    <string name="app_name">Linux</string>
+    <string name="apps_title">Linux apps</string>
+    <string name="desktop_title">Linux desktop</string>
+
+    <string name="button_desktop">Desktop</string>
+    <string name="button_stop">Stop Linux</string>
+    <string name="preparing">Getting Linux ready… (about 30 seconds the first time)</string>
+    <string name="apps_hint">Click an app to open it, or press and hold to add it to the home screen. To add apps, run %1$s &lt;name&gt; in a terminal (%2$d apps)</string>
+    <string name="menu_open">Open</string>
+    <string name="menu_pin">Add to home screen</string>
+    <string name="pin_unsupported">This home screen cannot add icons</string>
+    <string name="stopping">Stopping Linux…</string>
+    <string name="stopped">Linux has stopped. Open an app to start it again</string>
+
+    <string name="desktop_close">Close desktop</string>
+    <string name="desktop_closing">Closing the desktop…</string>
+    <string name="desktop_lost">Lost the connection to the Linux desktop (%1$s). Open it again to reconnect</string>
+
+    <string name="starting_linux">Starting Linux…</string>
+    <string name="starting_app">Starting %1$s…</string>
+    <string name="error_not_started">Linux did not start (%1$s)</string>
+    <string name="error_service">Cannot reach the Linux service (cxlinux): %1$s</string>
+
+    <string name="notification_channel">Linux apps</string>
+    <string name="notification_title">Linux apps are open</string>
+    <string name="notification_text">Click to open the list of Linux apps</string>
+</resources>

@@ -1,0 +1,13 @@
+# ColorOS x86 PC (2026-12-03): make the app list of the "Linux" app again after pacman installs or removes packages
+# (cx-apps; the same as /etc/apt/apt.conf.d/99cxlinux-apps on Debian and Ubuntu)
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Path
+Target = usr/share/applications/*.desktop
+
+[Action]
+Description = Updating the app list of the Linux app...
+When = PostTransaction
+Exec = /bin/sh -c 'if [ -x /usr/local/bin/cx-apps ]; then /usr/local/bin/cx-apps --quiet || true; fi'

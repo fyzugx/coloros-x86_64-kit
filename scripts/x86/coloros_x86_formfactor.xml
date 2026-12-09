@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ColorOS on AOSP x86_64: 端末の種類ごとの機能フラグの置き場所。スマートフォンとして起動するときは空のまま。
+     タブレットとして起動するときは、coloros_x86_formfactor.rc がこのファイルに
+     /system_ext/etc/coloros_x86/tablet_features.xml を重ねる -->
+<oplus-config>
+</oplus-config>

@@ -1,0 +1,8 @@
+# ColorOS on x86: ビューアーのマウスを、Android に「絶対位置のマウス」として渡す (coloros_x86_mouse.c)。
+# android-info.txt の mouse=supported で付く仮想マウスを独り占めして読み、uinput の「ColorOS x86 Mouse」に出し直す。
+# 引数はパネルの取り付けの向き (起動スクリプトが bootconfig で渡す。横長の画面のタブレットは ORIENTATION_270)
+service coloros_x86_mouse /system/bin/coloros_x86_mouse ${ro.boot.coloros_x86.panel_orientation:-ORIENTATION_0}
+    class main
+    user root
+    group root input uhid
+    seclabel u:r:su:s0

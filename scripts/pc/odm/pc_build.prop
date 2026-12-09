@@ -1,0 +1,10 @@
+
+# ===== ColorOS x86: 実機の PC 用 (81_build_pc_images.sh が odm の build.prop に足す。odm は vendor より後に読まれるので上書きになる)
+# Wi-Fi: 仮想の無線 (mac80211_hwsim) の準備をしない。PC の無線 LAN の部品 (wlan0) をそのまま使う
+ro.vendor.wifi_impl=pc
+# 有線 LAN: 仮想端末の都合で eth0 の名前を変える処理をしない (Android の有線 LAN の機能が eth0 を使う)
+ro.vendor.disable_rename_eth0=1
+# 画面の飾り: スマートフォンの画面の角の丸めとカメラの穴 (黒い丸) を描かない (PC の画面は四角)
+debug.disable_screen_decorations=true
+# Bluetooth (2026-11-28): 仮想端末の Bluetooth HAL がつなぐシリアルを、PC の Bluetooth (hci0) への橋渡し (cxbt) にする
+vendor.ser.bt-uart=/dev/cxbt

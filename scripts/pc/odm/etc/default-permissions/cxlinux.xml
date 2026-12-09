@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ColorOS x86 PC (2026-11-28): アプリ「Linux」に、初めから通知を出す許可を与える (Linux の窓が開いている間の前面のサービスの
+     通知「Linux のアプリが開いています」のため)。81_build_pc_images.sh が /odm/etc/default-permissions に入れる -->
+<exceptions>
+    <exception package="org.coloros_x86.linux">
+        <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
+    </exception>
+</exceptions>

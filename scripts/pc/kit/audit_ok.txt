@@ -1,0 +1,5 @@
+# audit.py が「ファームにも同じ行がある」と出したが、確かめて問題ないとした行 (どこにでもある書き方)。
+# 2026-11-30: Android のアプリの AndroidManifest.xml・VINTF の manifest の書き出しと、HAL の名前の書き方
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+<manifest version="1.0" type="device">
+<fqname>ILights/default</fqname>

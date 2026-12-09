@@ -1,0 +1,2 @@
+// ColorOS x86 PC (2026-11-28): apt でパッケージを入れ・消したあと、アプリ「Linux」の一覧を作り直す (cx-apps)
+DPkg::Post-Invoke { "if [ -x /usr/local/bin/cx-apps ]; then /usr/local/bin/cx-apps --quiet || true; fi"; };

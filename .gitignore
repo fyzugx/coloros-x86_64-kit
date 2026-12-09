@@ -1,0 +1,7 @@
+# release artifacts and anything built
+/kit.tar
+/prebuilt/
+*.iso
+*.zip
+*.img
+__pycache__/

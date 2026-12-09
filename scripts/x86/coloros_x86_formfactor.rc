@@ -1,0 +1,42 @@
+# ColorOS on AOSP x86_64: 端末の種類 (スマートフォン / タブレット) を起動のたびに選ぶ。
+# 起動スクリプト (61_launch_coloros_x86.sh) が画面の形から決めて、bootconfig で渡す:
+#   androidboot.coloros_x86.device_type     = phone / tablet
+#   androidboot.coloros_x86.characteristics = nosdcard / tablet
+# ColorOS は 1 つのイメージでスマートフォン・折りたたみ・タブレットを作り分けていて、次の 3 つで切り替わる。
+#   - ro.oplus.image.system_ext.device_type : SystemUI などが "tablet" かどうかを見る。ColorOS の system_ext の値
+#     (phone) は 70_build_coloros_x86.sh が消してあるので、ここで決まる
+#   - ro.build.characteristics : AOSP 由来の部分 (設定・SystemUI の一部) が "tablet" を含むかを見る
+#   - 機能フラグ oplus.hardware.type.tablet : ColorOS の大画面向けの動き (横長のホーム・アプリの互換表示・
+#     分割画面など) の切り替え。system_server が起動時に /system_ext/etc/permissions を読むので、
+#     zygote が動く前に、空の置き場所 (coloros_x86_formfactor.xml) へタブレット用の定義を重ねる
+# 加えて、画面の取り付け向きも決める:
+#   - ColorOS のタブレット (OPPO Pad) は縦向きが基本の向き (回転 0 が縦) で、ホームなどは
+#     「回転 0 なら縦向き用の並び」と決めている。横長の画面 (1920x1080 など) をそのまま回転 0 で使うと、
+#     横長なのに縦向き用の 4 列 x 8 行の並びになる。そこで横長の画面は「縦長のパネルを 270 度回して取り付けた」
+#     ことにし (SurfaceFlinger の primary_display_orientation)、Android からは 1080x1920 の縦長の端末に見せる。
+#     起動後は回転 90 度 (横向き) に固定するので (coloros_x86_firstboot.sh)、映像は横長のまま正しい向きで出る。
+#     androidboot.coloros_x86.panel_orientation = ORIENTATION_0 (既定) / ORIENTATION_270
+#     androidboot.coloros_x86.user_rotation     = 0 (既定) / 1 (起動後に固定する回転)
+#     Cuttlefish の画面合成 (HWC) は自分で「取り付け向き 0 度」と答えるので、SurfaceFlinger にはそれを無視させて
+#     このプロパティを使わせる (debug.sf.ignore_hwc_physical_display_orientation。向きが 0 度のときは何も変わらない)
+on early-init
+    setprop ro.oplus.image.system_ext.device_type ${ro.boot.coloros_x86.device_type:-phone}
+    setprop ro.build.characteristics ${ro.boot.coloros_x86.characteristics:-nosdcard}
+    setprop ro.surface_flinger.primary_display_orientation ${ro.boot.coloros_x86.panel_orientation:-ORIENTATION_0}
+    setprop debug.sf.ignore_hwc_physical_display_orientation 1
+
+on post-fs-data && property:ro.boot.coloros_x86.device_type=tablet
+    mount none /system_ext/etc/coloros_x86/tablet_features.xml /system_ext/etc/permissions/coloros_x86_formfactor.xml bind
+
+# パネルを 270 度回して取り付けたことにしているときは、起動アニメーションの間 (回転 0) は映像が反時計回りに 90 度倒れる。
+# 時計回りに 90 度回した起動アニメーション (70_build_coloros_x86.sh が作る) を重ねる
+on post-fs-data && property:ro.boot.coloros_x86.panel_orientation=ORIENTATION_270
+    mount none /product/media/coloros_x86/bootanimation_rot270.zip /product/media/bootanimation.zip bind
+
+# ColorOS の解像度切り替え (実機の QHD+ / FHD+ パネルを切り替える機能) は、解像度が 1 つしかない
+# この仮想端末の画面では使わない。有効のままだと、ホームなどが「画面の短い辺が 1080 なら密度 480、
+# 1440 なら 640」という実機のパネル向けの密度で配置を計算し、アイコンや文字が巨大になる。また、
+# アプリを低い解像度で描いて拡大する機能 (app_resolution_switch) も動く。
+# 2 つの機能フラグを外した写し (70_build_coloros_x86.sh が作る) を、どの画面でも元のファイルに重ねる
+on post-fs-data
+    mount none /system_ext/etc/coloros_x86/oplus.product.display_features.xml /my_product/etc/permissions/oplus.product.display_features.xml bind

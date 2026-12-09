@@ -1,0 +1,13 @@
+#!/bin/bash
+# ColorOS x86 PC (2026-11-28): 利用者 user のデスクトップ (XFCE) を画面 :1 で始める (cx-session が su で呼ぶ)。
+# D-Bus のセッションと日本語入力 (fcitx5) は cx-base が始めたものを共有する (/run/cxlinux.env)。日本語入力をこの画面にも
+# つなぐ (変換の候補の窓がこの画面に出るように)。全角/半角か Ctrl + Space で切り替え
+. /run/cxlinux.env
+export DISPLAY=:1
+cd "$HOME"
+# 日本語のキーボードのキーのうち、Xvnc のキー配列 (us) に無いものを先に入れておく (無いと Xvnc が押されたときに足し、
+# fcitx5 がそれに追いつかないので、画面を作ってから最初の全角/半角キーが効かなかった)
+xmodmap -e "keycode 93 = Zenkaku_Hankaku" -e "keycode 230 = Eisu_toggle" -e "keycode 222 = Kana_Lock" > /dev/null 2>&1
+dbus-send --session --dest=org.fcitx.Fcitx5 --type=method_call /controller \
+  org.fcitx.Fcitx.Controller1.OpenX11Connection string:":1" > /dev/null 2>&1
+exec startxfce4

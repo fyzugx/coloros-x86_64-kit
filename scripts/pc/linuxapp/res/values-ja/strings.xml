@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- アプリ「Linux」の文 (日本語) -->
+<resources>
+    <string name="app_name">Linux</string>
+    <string name="apps_title">Linux のアプリ</string>
+    <string name="desktop_title">Linux のデスクトップ</string>
+
+    <string name="button_desktop">デスクトップ</string>
+    <string name="button_stop">Linux を終了</string>
+    <string name="preparing">Linux を準備しています… (初めては 30 秒ほどかかります)</string>
+    <string name="apps_hint">押すと開きます。長押しでホーム画面に追加できます。アプリは端末で %1$s &lt;名前&gt; を実行すると増えます (%2$d 個)</string>
+    <string name="menu_open">開く</string>
+    <string name="menu_pin">ホーム画面に追加</string>
+    <string name="pin_unsupported">このホーム画面にはアイコンを追加できません</string>
+    <string name="stopping">Linux を終了しています…</string>
+    <string name="stopped">Linux を終了しました。アプリを押すと、また始まります</string>
+
+    <string name="desktop_close">デスクトップを閉じる</string>
+    <string name="desktop_closing">デスクトップを閉じています…</string>
+    <string name="desktop_lost">Linux のデスクトップとの接続が切れました (%1$s)。開き直すとつなぎ直します</string>
+
+    <string name="starting_linux">Linux を起動しています…</string>
+    <string name="starting_app">%1$s を起動しています…</string>
+    <string name="error_not_started">Linux が始まらなかった (%1$s)</string>
+    <string name="error_service">常駐プログラム (cxlinux) につながらない: %1$s</string>
+
+    <string name="notification_channel">Linux のアプリ</string>
+    <string name="notification_title">Linux のアプリが開いています</string>
+    <string name="notification_text">押すと Linux のアプリの一覧を開きます</string>
+</resources>

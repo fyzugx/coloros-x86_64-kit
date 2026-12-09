@@ -1,0 +1,152 @@
+#!/bin/bash
+# ColorOS x86 PC (2026-11-28): Linux のアプリ 1 つを、それ専用の画面 (Xvnc) で動かす (chroot の中で root として動く。
+# /odm/bin/cxlinux.sh が呼ぶ)。Android の側では、アプリ「Linux」の窓 1 つがこの画面を映す (Chromebook の Linux のアプリと同じ考え方)。
+#   cx-app-session start <id> <幅> <高さ> <Android のアプリの uid> <dpi>
+#   cx-app-session close <id> [force] (id が desktop ならデスクトップ全体の画面)
+#   cx-app-session list              (動いているもの)
+# 画面の中では openbox がアプリの窓をいっぱいに広げ (飾りなし)、ダイアログは真ん中に出す。Android の窓の大きさを変えると
+# VNC で画面の大きさが変わり、openbox が窓を合わせる。アプリの窓が全部閉じたら (その画面のアプリが終わったら)、画面も止める
+# (Android の窓も閉じる)。起動のコマンドは cx-apps が作った一覧から id で引く (Android からはコマンドを受け取らない)。
+# close は、まずアプリの窓に「閉じて」と頼む (一般の Linux で窓の × を押したときと同じ。保存していない内容があれば、アプリが
+# 尋ねる)。6 秒たっても窓が残っていれば (尋ねている) state=asking を返す (cxlinux.sh が Android の窓を開き直して見せる)。
+# 尋ねてから 2 分のうちにもう一度 close されたら、止める
+set -u
+umask 022
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8   # the user's programs take LANG from /run/cxlinux.env
+APPS=/var/lib/cxlinux/apps
+ST=/tmp/.cxapps
+mkdir -p "$ST"
+
+# 画面 :N で動いているプロセス (DISPLAY=:N で始めたもの) と Xvnc を止め、記録を消す
+stop_display() {  # id N
+  local id=$1 n=$2 p e
+  for p in /proc/[0-9]*; do
+    e=$(tr '\0' '\n' < "$p/environ" 2>/dev/null | grep -x "DISPLAY=:$n") || continue
+    [ -n "$e" ] && kill "${p#/proc/}" 2>/dev/null
+  done
+  [ -f "$ST/$id.xpid" ] && kill "$(cat "$ST/$id.xpid")" 2>/dev/null
+  sleep 1
+  for p in /proc/[0-9]*; do
+    tr '\0' '\n' < "$p/environ" 2>/dev/null | grep -qx "DISPLAY=:$n" && kill -9 "${p#/proc/}" 2>/dev/null
+  done
+  [ -f "$ST/$id.xpid" ] && kill -9 "$(cat "$ST/$id.xpid")" 2>/dev/null
+  rm -f "$ST/$id.xpid" "$ST/$id.display" "$ST/$id.sh" "$ST/$id.asked" "/tmp/.cxvnc/app-$id.sock" "/tmp/.X$n-lock" "/tmp/.X11-unix/X$n"
+}
+
+running() {  # id
+  [ -f "$ST/$1.xpid" ] && kill -0 "$(cat "$ST/$1.xpid")" 2>/dev/null && [ -S "/tmp/.cxvnc/app-$1.sock" ]
+}
+
+windows() {  # N -> 画面 :N のアプリの窓の数
+  DISPLAY=":$1" xprop -root _NET_CLIENT_LIST 2>/dev/null | grep -o '0x[0-9a-f]*' | wc -l
+}
+
+case "${1:-}" in
+start)
+  ID=$2 W=$3 H=$4 APP_UID=$5 DPI=${6:-96}
+  SOCK=/tmp/.cxvnc/app-$ID.sock
+  # 閉じている途中なら、終わるのを待ってから (閉じ終わる前の画面につながないように)
+  for i in $(seq 1 40); do [ -e "$ST/$ID.closing" ] || break; sleep 0.25; done
+  if running "$ID"; then
+    echo "state=running"
+    echo "sock=$SOCK"
+    exit 0
+  fi
+  [ -f "$ST/$ID.display" ] && stop_display "$ID" "$(cat "$ST/$ID.display")"
+  LINE=$(awk -F'\t' -v id="$ID" '$1 == id { print; exit }' "$APPS/apps.tsv")
+  [ -n "$LINE" ] || { echo "error=app not in the list ($ID)"; exit 1; }
+  NAME=$(printf '%s' "$LINE" | cut -f2)
+  CMD=$(printf '%s' "$LINE" | cut -f5)
+  [ -n "$CMD" ] || { echo "error=no command to start the app ($ID)"; exit 1; }
+  N=
+  for n in $(seq 10 99); do
+    [ -e "/tmp/.X11-unix/X$n" ] || [ -e "/tmp/.X$n-lock" ] || { N=$n; break; }
+  done
+  [ -n "$N" ] || { echo "error=no free display number"; exit 1; }
+  rm -f "$SOCK"
+  Xvnc ":$N" -geometry "${W}x${H}" -depth 24 -dpi "$DPI" -SecurityTypes None -rfbunixpath "$SOCK" -rfbunixmode 0600 \
+    -rfbport -1 -nolisten tcp -localhost -AlwaysShared -desktop "$NAME" < /dev/null > "/tmp/.cxvnc/app-$ID.log" 2>&1 &
+  XPID=$!
+  for i in $(seq 1 100); do [ -S "$SOCK" ] && [ -S "/tmp/.X11-unix/X$N" ] && break; sleep 0.1; done
+  [ -S "$SOCK" ] || { kill "$XPID" 2>/dev/null; echo "error=Xvnc did not start"; tail -3 "/tmp/.cxvnc/app-$ID.log"; exit 1; }
+  chown "$APP_UID" "$SOCK"
+  echo "$XPID" > "$ST/$ID.xpid"
+  echo "$N" > "$ST/$ID.display"
+  # 利用者 user で: 日本語のキー (cx-desktop と同じ)・窓の管理 (openbox)・日本語入力をこの画面にもつなぐ・アプリ
+  {
+    echo '#!/bin/bash'
+    echo '. /run/cxlinux.env'
+    echo "export DISPLAY=:$N"
+    echo 'cd "$HOME"'
+    echo 'xmodmap -e "keycode 93 = Zenkaku_Hankaku" -e "keycode 230 = Eisu_toggle" -e "keycode 222 = Kana_Lock" > /dev/null 2>&1'
+    echo 'openbox --config-file /etc/cxlinux/openbox-app.xml > /dev/null 2>&1 &'
+    echo "dbus-send --session --dest=org.fcitx.Fcitx5 --type=method_call /controller org.fcitx.Fcitx.Controller1.OpenX11Connection string:\":$N\" > /dev/null 2>&1"
+    echo "exec $CMD"
+  } > "$ST/$ID.sh"
+  chmod 0755 "$ST/$ID.sh"
+  su user -s /bin/bash -c "$ST/$ID.sh" < /dev/null > "/tmp/.cxvnc/app-$ID.out" 2>&1 &
+  # 見張り: アプリの窓が出たあと全部閉じたら (または 30 秒たっても窓が出なければ) 画面を止める
+  (
+    seen=0 idle=0 t=0
+    while kill -0 "$XPID" 2>/dev/null; do
+      sleep 2
+      t=$((t + 2))
+      if ! DISPLAY=":$N" xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id'; then
+        # 窓の管理 (openbox) がいない (落ちた。止まるときにアプリの窓の一覧も空にする): アプリを止めずに、openbox を始め直す
+        su user -s /bin/bash -c ". /run/cxlinux.env; DISPLAY=:$N exec openbox --config-file /etc/cxlinux/openbox-app.xml" \
+          < /dev/null > /dev/null 2>&1 &
+        continue
+      fi
+      c=$(windows "$N")
+      if [ "$c" -gt 0 ]; then seen=1 idle=0; else idle=$((idle + 1)); fi
+      if [ $seen = 1 ] && [ $idle -ge 2 ]; then break; fi
+      if [ $seen = 0 ] && [ $t -ge 30 ]; then break; fi
+    done
+    # close がもう止めていて、同じアプリがまた始まっていたら、そちらには触らない
+    [ "$(cat "$ST/$ID.xpid" 2>/dev/null)" = "$XPID" ] && stop_display "$ID" "$N"
+  ) < /dev/null > /dev/null 2>&1 &
+  echo "state=running"
+  echo "sock=$SOCK"
+  ;;
+close)
+  ID=$2
+  if [ "$ID" = desktop ]; then
+    stop_display desktop 1
+    rm -f /tmp/.cxvnc/vnc.sock
+  elif [ -f "$ST/$ID.display" ]; then
+    N=$(cat "$ST/$ID.display")
+    if [ "${3:-}" = force ] || [ "$(windows "$N")" = 0 ] || [ -n "$(find "$ST" -maxdepth 1 -name "$ID.asked" -mmin -2 2>/dev/null)" ]; then
+      stop_display "$ID" "$N"
+    else
+      # 窓の管理 (openbox) を通して、アプリの窓に「閉じて」と頼む (_NET_CLOSE_WINDOW → WM_DELETE_WINDOW)
+      touch "$ST/$ID.closing"
+      for w in $(DISPLAY=":$N" wmctrl -l 2>/dev/null | awk '{ print $1 }'); do
+        DISPLAY=":$N" wmctrl -i -c "$w" 2>/dev/null
+      done
+      for i in $(seq 1 12); do sleep 0.5; [ "$(windows "$N")" = 0 ] && break; done
+      if [ "$(windows "$N")" = 0 ]; then
+        sleep 1   # アプリが後始末 (設定の書き出しなど) を終えるのを少し待つ
+        stop_display "$ID" "$N"
+        rm -f "$ST/$ID.closing"
+      else
+        touch "$ST/$ID.asked"
+        rm -f "$ST/$ID.closing"
+        echo "state=asking"
+        exit 0
+      fi
+    fi
+  fi
+  echo "state=closed"
+  ;;
+list)
+  for f in "$ST"/*.display; do
+    [ -e "$f" ] || continue
+    id=$(basename "$f" .display)
+    running "$id" && echo "app=$id"
+  done
+  ;;
+*)
+  echo "error=usage: cx-app-session start <id> <w> <h> <uid> <dpi> | close <id> | list"
+  exit 2
+  ;;
+esac

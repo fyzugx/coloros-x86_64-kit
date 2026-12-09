@@ -1,0 +1,556 @@
+#!/bin/busybox sh
+# ColorOS 16 x86_64 installer (the ISO's initrd; runs as PID 1)
+#
+# Installs ColorOS x86_64 on the disk the user picks, either on the whole disk (erasing it) or in the largest free
+# (unallocated) space of a GPT disk that already has other partitions, e.g. Windows (they are not changed):
+#   ESP (GRUB + kernel + ramdisks + boot settings), misc, frp, boot_a, init_boot_a, vendor_boot_a,
+#   vbmeta*_a, metadata, super (system, vendor, ColorOS partitions), userdata (rest of the disk / free space)
+# The ESP is named "EFI system partition" on a whole disk and "ColorOS ESP" next to other partitions (Windows'
+# own ESP is the "EFI system partition"; ColorOS gets its own because Windows' is usually too small).
+# Android formats metadata and userdata itself on the first boot.
+# If the disk already has ColorOS x86_64, it can instead be updated: super, the boot images and the boot files on
+# the ESP are replaced; metadata (the keys of the encrypted userdata), userdata and frp are kept, so the apps,
+# accounts and settings stay. The boot settings keep the values chosen at the first install (install.txt).
+# A ColorOS x86_64 next to other partitions can also be erased and installed again without touching them.
+# The console font has no Japanese, so the messages are in plain English.
+#
+# Kernel command line options:
+#   coloros_x86.target=<disk>   install to /dev/<disk> without asking, erasing the whole disk (tests only)
+#   coloros_x86.mode=update     with coloros_x86.target: update the ColorOS x86_64 on that disk (tests only)
+#   coloros_x86.mode=free       with coloros_x86.target: install into the free space of that disk (tests only)
+#   coloros_x86.mode=reinstall  with coloros_x86.target: erase the ColorOS x86_64 next to other partitions and
+#                               install it again (tests only)
+#   coloros_x86.ui=tablet|phone use this UI instead of choosing by the screen shape
+
+/bin/busybox --install -s /bin
+export PATH=/bin:/sbin
+mkdir -p /proc /sys /dev /tmp /mnt/src /mnt/esp
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || mdev -s
+mkdir -p /dev/pts && mount -t devpts devpts /dev/pts
+mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null
+echo 1 > /proc/sys/kernel/printk
+[ -c /dev/tty1 ] && exec < /dev/tty1 > /dev/tty1 2>&1
+
+LOG=/tmp/install.log
+cmdline=$(cat /proc/cmdline)
+opt() { for w in $cmdline; do case "$w" in "$1="*) echo "${w#*=}"; return;; esac; done; }
+TARGET=$(opt coloros_x86.target)
+MODE=$(opt coloros_x86.mode)
+UI=$(opt coloros_x86.ui)
+
+line() { echo "------------------------------------------------------------------------"; }
+fail() {
+	echo
+	echo "ERROR: $*"
+	echo "The log is in $LOG. Press Enter to open a shell (type 'reboot -f' to restart)."
+	read -r _
+	exec sh
+}
+ask_reboot() {
+	echo
+	echo "$1"
+	if [ -z "$TARGET" ]; then read -r _; fi
+	sync
+	reboot -f
+}
+
+clear
+line
+echo " ColorOS 16 x86_64 installer"
+line
+echo
+
+# ---------------------------------------------------------------- find the installer medium
+SRC=
+SRCDEV=
+for i in $(seq 1 30); do
+	for d in /dev/sr* /dev/sd* /dev/nvme* /dev/vd* /dev/mmcblk*; do
+		[ -b "$d" ] || continue
+		mount -o ro "$d" /mnt/src 2>/dev/null || continue
+		if [ -f /mnt/src/coloros/coloros_x86.id ]; then SRC=/mnt/src/coloros; SRCDEV=$d; break 2; fi
+		umount /mnt/src
+	done
+	[ "$i" = 1 ] && echo "Looking for the installer files..."
+	sleep 1
+done
+[ -n "$SRC" ] || fail "the installer files (coloros/coloros_x86.id) were not found on any disk."
+P=$SRC/payload
+super_part=
+. "$P/layout.txt"   # super=<MiB of super.img>, super_part=<MiB of the super partition a new install creates>
+[ -n "$super_part" ] || super_part=$super
+echo "Installer files: $SRCDEV ($(cat "$SRC/coloros_x86.id"))"
+
+# whole disk that holds the installer medium (never offered as a target)
+srcdisk() {
+	n=${SRCDEV#/dev/}
+	if [ -e "/sys/class/block/$n/partition" ]; then basename "$(readlink -f "/sys/class/block/$n/..")"; else echo "$n"; fi
+}
+SRCDISK=$(srcdisk)
+
+if [ ! -d /sys/firmware/efi ]; then
+	echo
+	echo "This PC started the installer in legacy BIOS mode."
+	echo "ColorOS x86_64 starts only in UEFI mode. Turn on UEFI boot in the firmware"
+	echo "settings (and turn off Secure Boot), then start the installer again."
+	ask_reboot "Press Enter to restart."
+fi
+
+# ---------------------------------------------------------------- screen size -> UI, density
+W=1920 H=1080
+for m in /sys/class/drm/card*-*/modes; do
+	[ -s "$m" ] || continue
+	mode=$(head -n1 "$m"); W=${mode%x*}; H=${mode#*x}; H=${H%%[!0-9]*}; break
+done
+if [ "$W" = 1920 ] && [ "$H" = 1080 ] && [ -r /sys/class/graphics/fb0/virtual_size ]; then
+	v=$(cat /sys/class/graphics/fb0/virtual_size); W=${v%,*}; H=${v#*,}
+fi
+if [ "$W" -lt "$H" ]; then SHORT=$W LONG=$H; else SHORT=$H LONG=$W; fi
+if [ -z "$UI" ]; then
+	if [ "$W" -gt "$H" ] || [ $((LONG * 10)) -lt $((SHORT * 17)) ]; then UI=tablet; else UI=phone; fi
+fi
+case "$UI" in
+	phone) CHARS=nosdcard; DPI=$(( (SHORT * 4 + 45) / 90 * 10 )) ;;
+	*)     UI=tablet; CHARS=tablet; DPI=$(( (SHORT * 2 + 5) / 10 )) ;;
+esac
+PANEL=ORIENTATION_0 ROT=0
+if [ "$UI" = tablet ] && [ "$W" -gt "$H" ]; then PANEL=ORIENTATION_270 ROT=1; fi
+echo "Screen: ${W}x${H} -> $UI UI, density $DPI"
+
+# ---------------------------------------------------------------- choose the disk
+need_mib=$((super_part + 1024 + 8192))
+needgb=$(( (need_mib + 1023) / 1024 ))
+list_disks() {
+	for s in /sys/block/*; do
+		n=${s##*/}
+		case "$n" in loop*|ram*|zram*|sr*|dm-*|md*|fd*|nbd*) continue;; esac
+		[ "$n" = "$SRCDISK" ] && continue
+		[ "$(cat "$s/size")" -gt 0 ] 2>/dev/null || continue
+		echo "$n"
+	done
+}
+describe() {
+	s=/sys/block/$1
+	mib=$(( $(cat "$s/size") / 2048 ))
+	model=$(cat "$s/device/model" 2>/dev/null | tr -s ' ')
+	case "$(readlink -f "$s")" in *usb*) bus=USB;; *nvme*) bus=NVMe;; *virtio*) bus=virtio;; *mmc*) bus=SD/eMMC;; *) bus=SATA;; esac
+	printf "%-10s %7d GB  %-7s %s" "$1" $((mib / 1024)) "$bus" "$model"
+}
+DISK=$TARGET
+if [ -z "$DISK" ]; then
+	disks=$(list_disks)
+	[ -n "$disks" ] || fail "no disk to install to was found."
+	echo
+	echo "Disks:"
+	i=0
+	for d in $disks; do i=$((i + 1)); echo "  $i) $(describe "$d")"; done
+	echo
+	echo "ColorOS needs at least $needgb GB. It can take a whole disk (everything on it is erased)"
+	echo "or the free (unallocated) space of a disk with Windows or other partitions (they are kept)."
+	echo "A disk that already has ColorOS x86_64 can be updated instead (the apps and data are kept)."
+	echo "The next screen shows what is on the disk; nothing is changed before you type YES."
+	while :; do
+		printf "Type the number of the disk (q = quit): "
+		read -r ans
+		[ "$ans" = q ] && ask_reboot "Nothing was changed. Press Enter to restart."
+		i=0; DISK=
+		for d in $disks; do i=$((i + 1)); [ "$ans" = "$i" ] && DISK=$d; done
+		[ -n "$DISK" ] && break
+	done
+fi
+[ -b "/dev/$DISK" ] || fail "/dev/$DISK is not a disk."
+LBS=$(cat "/sys/block/$DISK/queue/logical_block_size" 2>/dev/null)
+[ -n "$LBS" ] || LBS=512
+
+part() { case "$DISK" in *[0-9]) echo "/dev/${DISK}p$1";; *) echo "/dev/${DISK}$1";; esac; }
+# number of the partition with this GPT name on $DISK (the kernel shows the names as PARTNAME)
+pnum() {
+	for u in /sys/block/"$DISK"/"$DISK"*/uevent; do
+		[ -f "$u" ] || continue
+		if grep -qx "PARTNAME=$1" "$u"; then sed -n 's/^PARTN=//p' "$u"; return; fi
+	done
+}
+pdev() { n=$(pnum "$1"); [ -n "$n" ] && part "$n"; }
+mibtxt() { if [ "$1" -ge 10240 ]; then echo "$(($1 / 1024)) GB"; else echo "$1 MB"; fi; }
+
+# the names of ColorOS x86_64's partitions (and its ESP: see the top)
+CXNAMES="misc frp boot_a init_boot_a vendor_boot_a vbmeta_a vbmeta_system_a vbmeta_system_dlkm_a vbmeta_vendor_dlkm_a metadata super userdata"
+is_cx() { [ "$1" = "ColorOS ESP" ] && return 0; [ -n "$1" ] || return 1; case " $CXNAMES " in *" $1 "*) return 0;; esac; return 1; }
+ESPN="EFI system partition"
+[ -n "$(pnum "ColorOS ESP")" ] && ESPN="ColorOS ESP"
+
+# the partitions on $DISK (all, or only the ones that are not ColorOS x86_64's): number, size, name, file system, label
+show_parts() {
+	for u in /sys/block/"$DISK"/"$DISK"*/uevent; do
+		[ -f "$u" ] || continue
+		n=$(sed -n 's/^PARTN=//p' "$u"); nm=$(sed -n 's/^PARTNAME=//p' "$u")
+		[ "$1" = others ] && is_cx "$nm" && continue
+		d=$(part "$n")
+		printf "    %3s %8s  %-30s %-8s %s\n" "$n" "$(mibtxt $(( $(cat "${u%/uevent}/size") / 2048 )))" "$nm" \
+			"$(blkid -o value -s TYPE "$d" 2>/dev/null)" "$(blkid -o value -s LABEL "$d" 2>/dev/null)"
+	done | sort -n
+}
+nparts() { c=0; for u in /sys/block/"$DISK"/"$DISK"*/partition; do [ -f "$u" ] && c=$((c + 1)); done; echo $c; }
+# the disk has a GPT (not only an old MBR partition table)
+has_gpt() { [ "$(dd if="/dev/$DISK" bs="$LBS" skip=1 count=1 2>/dev/null | head -c 8)" = "EFI PART" ]; }
+# the largest free (unallocated) block of the GPT: FSTART..FEND (logical sectors, the start aligned to 1 MiB), FREE_MIB
+free_block() {
+	spm=$((1048576 / LBS))
+	FSTART=$(sgdisk -F "/dev/$DISK" 2>> $LOG | grep -E '^[0-9]+$' | tail -n1)
+	FEND=$(sgdisk -E "/dev/$DISK" 2>> $LOG | grep -E '^[0-9]+$' | tail -n1)
+	FREE_MIB=0
+	if [ -n "$FSTART" ] && [ -n "$FEND" ]; then
+		# sgdisk's "aligned" answer (-f) is not always aligned (34 on an empty GPT), so align it here
+		FSTART=$(( (FSTART + spm - 1) / spm * spm ))
+		[ "$FEND" -gt "$FSTART" ] && FREE_MIB=$(( (FEND - FSTART + 1) / spm ))
+	fi
+	echo "free block: $FSTART..$FEND ($FREE_MIB MiB, sector $LBS bytes)" >> $LOG
+}
+# NUMS: the 13 lowest partition numbers that the GPT does not use yet
+free_nums() {
+	used=" $(sgdisk -p "/dev/$DISK" 2>> $LOG | awk '/^ *[0-9]+ +[0-9]+ +[0-9]+ /{print $1}' | tr '\n' ' ') "
+	n=1; NUMS=; c=0
+	while [ $c -lt 13 ] && [ $n -le 128 ]; do
+		case "$used" in *" $n "*) ;; *) NUMS="$NUMS $n"; c=$((c + 1));; esac
+		n=$((n + 1))
+	done
+	echo "used partition numbers:$used-> ColorOS:$NUMS" >> $LOG
+	[ $c = 13 ]
+}
+# ColorOS x86_64's partitions one after another from FSTART (userdata up to FEND), numbered NUMS, the ESP named ESPN.
+# Sets N_esp, N_misc, ..., N_userdata (the partition numbers).
+PARTSPEC="esp:512 misc:1 frp:1 boot_a:64 init_boot_a:8 vendor_boot_a:64 vbmeta_a:1 vbmeta_system_a:1 vbmeta_system_dlkm_a:1 vbmeta_vendor_dlkm_a:1 metadata:64 super:$super_part userdata:0"
+make_parts() {
+	spm=$((1048576 / LBS)); s=$FSTART; args=; i=0
+	for p in $PARTSPEC; do
+		i=$((i + 1)); n=$(echo $NUMS | cut -d' ' -f$i)
+		nm=${p%:*}; mib=${p#*:}
+		if [ "$mib" = 0 ]; then e=$FEND; else e=$((s + mib * spm - 1)); fi
+		[ "$e" -le "$FEND" ] || return 1
+		args="$args -n $n:$s:$e"
+		[ "$nm" = esp ] || args="$args -c $n:$nm"
+		eval "N_$nm=$n"
+		s=$((e + 1))
+	done
+	# -a 1: use these sectors exactly (they are already aligned to 1 MiB; sgdisk would otherwise move a start but keep the end)
+	sgdisk -a 1 $args -t "$N_esp:EF00" -c "$N_esp:$ESPN" "/dev/$DISK"
+}
+# the kernel sees every new partition with exactly the planned size (userdata: at least 8 GiB)
+check_parts() {
+	for p in $PARTSPEC; do
+		nm=${p%:*}; mib=${p#*:}; eval "n=\$N_$nm"
+		f=/sys/class/block/$(basename "$(part "$n")")/size
+		[ -f "$f" ] || return 1
+		have=$(( $(cat "$f") / 2048 ))
+		if [ "$mib" = 0 ]; then [ "$have" -ge 8192 ]; else [ "$have" = "$mib" ]; fi ||
+			{ echo "partition $n ($nm) is $have MiB, planned $mib" >> $LOG; return 1; }
+	done
+}
+# makes the kernel read the changed GPT; waits until $1 (a test command) is true
+reread() {
+	blockdev --rereadpt "/dev/$DISK" >> $LOG 2>&1
+	for i in $(seq 1 50); do eval "$1" && return 0; sleep 0.2; done
+	return 1
+}
+
+# checks the installer files against coloros/SHA256SUMS before anything is written (USB sticks can return damaged
+# data without any error; a damaged super.img would install a broken system)
+verify_payload() {
+	[ -f "$SRC/SHA256SUMS" ] || { echo "(no checksums on this installer; the files are not checked)"; return 0; }
+	echo "Checking the installer files (reads all of them; this takes a few minutes)..."
+	n=$(wc -l < "$SRC/SHA256SUMS"); i=0; bad=
+	while read -r sum f; do
+		i=$((i + 1)); printf "\r  %d/%d %-30s" "$i" "$n" "$f"
+		[ "$(sha256sum "$SRC/$f" 2>> $LOG | cut -d' ' -f1)" = "$sum" ] || { bad="$bad $f"; echo "checksum FAILED: $f" >> $LOG; }
+	done < "$SRC/SHA256SUMS"
+	echo
+	[ -z "$bad" ] || fail "these installer files are damaged:$bad. Nothing was written to $DISK. The USB stick (or DVD) returned wrong data: write the ISO again, preferably to another USB stick, and start over."
+	echo "  all $n files are OK"
+	echo "checksums: all $n installer files OK" >> $LOG
+}
+
+# GRUB, the kernel, the ramdisks and the boot settings (serial number, UI, screen) on the ESP (mounted on /mnt/esp).
+# grubenv (the screen resolution chosen in GRUB) is created only when missing, so an update keeps it.
+write_boot_files() {
+	mkdir -p /mnt/esp/EFI/BOOT /mnt/esp/coloros &&
+	sed -e "s/@SERIAL@/$SERIAL/" -e "s/@UI@/$UI/" -e "s/@CHARS@/$CHARS/" -e "s/@PANEL@/$PANEL/" \
+	    -e "s/@ROT@/$ROT/" -e "s/@W@/$W/" -e "s/@H@/$H/" -e "s/@DPI@/$DPI/g" "$P/bootconfig.txt" > /mnt/esp/coloros/bootconfig.txt &&
+	cp "$P/BOOTX64.EFI" /mnt/esp/EFI/BOOT/BOOTX64.EFI &&
+	cp "$P/grub.cfg" /mnt/esp/coloros/grub.cfg &&
+	cp "$SRC/kernel" /mnt/esp/coloros/kernel &&
+	cp "$P/vendor_ramdisk.img" "$P/ramdisk.img" /mnt/esp/coloros/ &&
+	cxtool bootconfig /mnt/esp/coloros/bootconfig.txt /mnt/esp/coloros/bootconfig.img &&
+	sed -e 's/^androidboot.coloros_x86.console = .*/androidboot.coloros_x86.console = "on"/' \
+	    -e '$a androidboot.console = "ttyS0"' /mnt/esp/coloros/bootconfig.txt > /mnt/esp/coloros/bootconfig_debug.txt &&
+	cxtool bootconfig /mnt/esp/coloros/bootconfig_debug.txt /mnt/esp/coloros/bootconfig_debug.img &&
+	cp "$SRC/coloros_x86.id" /mnt/esp/coloros/coloros_x86.id &&
+	{ [ -f /mnt/esp/coloros/grubenv ] || { printf '# GRUB Environment Block\n'; head -c 999 /dev/zero | tr '\0' '#'; } > /mnt/esp/coloros/grubenv; } &&
+	if [ "$ESPN" = "ColorOS ESP" ]; then layout=shared; else layout=whole; fi &&
+	echo "serial=$SERIAL disk=$DISK screen=${W}x${H} ui=$UI dpi=$DPI layout=$layout" > /mnt/esp/coloros/install.txt
+}
+register_boot_entry() {   # $1 = partition number of the ESP
+	if efibootmgr -c -d "/dev/$DISK" -p "$1" -L "ColorOS x86_64" -l '\EFI\BOOT\BOOTX64.EFI' >> $LOG 2>&1; then
+		echo "      done"
+	else
+		echo "      could not register it (the PC still finds it as the disk's default boot file)"
+	fi
+}
+
+# ---------------------------------------------------------------- what is on the disk: update, free space or erase
+for p in /dev/${DISK}*; do umount "$p" 2>/dev/null; done
+OLDID=
+if [ -n "$(pnum super)" ] && [ -n "$(pnum userdata)" ] && [ -n "$(pnum metadata)" ] && [ -n "$(pnum "$ESPN")" ]; then
+	if mount -o ro -t vfat "$(pdev "$ESPN")" /mnt/esp 2>/dev/null; then
+		if [ -f /mnt/esp/coloros/install.txt ]; then
+			OLDID=$(head -n1 /mnt/esp/coloros/coloros_x86.id 2>/dev/null)
+			[ -n "$OLDID" ] || OLDID="an earlier build"
+		fi
+		umount /mnt/esp
+	fi
+fi
+GPT=no; FREE_MIB=0
+if has_gpt; then GPT=yes; free_block; fi
+NPARTS=$(nparts)
+# ColorOS x86_64 next to other partitions: the space its partitions take (they lie in one block)
+CX_MIB=0
+if [ -n "$OLDID" ] && [ "$ESPN" = "ColorOS ESP" ]; then
+	for u in /sys/block/"$DISK"/"$DISK"*/uevent; do
+		[ -f "$u" ] && is_cx "$(sed -n 's/^PARTNAME=//p' "$u")" && CX_MIB=$((CX_MIB + $(cat "${u%/uevent}/size") / 2048))
+	done
+fi
+echo "disk $DISK: gpt=$GPT partitions=$NPARTS free=$FREE_MIB MiB esp='$ESPN' coloros='$OLDID' ($CX_MIB MiB) need=$need_mib MiB" >> $LOG
+
+choose() {   # $1 = the letters that may be typed (upper case), $2 = the question; sets ANS
+	while :; do
+		printf "%s (q = quit): " "$2"
+		read -r ans
+		ans=$(echo "$ans" | tr a-z A-Z)
+		[ "$ans" = Q ] && ask_reboot "Nothing was changed. Press Enter to restart."
+		case "$ans" in ?) case "$1" in *"$ans"*) ANS=$ans; return;; esac;; esac
+	done
+}
+ACTION=erase
+if [ -n "$TARGET" ]; then
+	case "$MODE" in
+		update) [ -n "$OLDID" ] || fail "coloros_x86.mode=update, but $DISK has no ColorOS x86_64 to update."
+		        ACTION=update;;
+		free) ACTION=free;;
+		reinstall) [ -n "$OLDID" ] && [ "$ESPN" = "ColorOS ESP" ] || fail "coloros_x86.mode=reinstall, but $DISK has no ColorOS x86_64 next to other partitions."
+		           ACTION=reinstall;;
+		""|erase) ;;
+		*) fail "unknown coloros_x86.mode=$MODE";;
+	esac
+elif [ -n "$OLDID" ]; then
+	echo
+	echo "  $(describe "$DISK")"
+	echo "  This disk already has: $OLDID"
+	if [ "$ESPN" = "ColorOS ESP" ]; then
+		echo "  and these partitions next to it:"
+		show_parts others
+	fi
+	echo
+	echo "  U) Update to this version. The apps, accounts and settings are kept."
+	if [ "$ESPN" = "ColorOS ESP" ]; then
+		echo "  R) Erase ColorOS (with its apps and data) and install it again."
+		echo "     The other partitions above are kept."
+		echo "  E) Erase the WHOLE disk (also the partitions above) and install ColorOS."
+		choose URE "Type U, R or E"
+	else
+		echo "  E) Erase the whole disk and install from scratch."
+		choose UE "Type U or E"
+	fi
+	case "$ANS" in U) ACTION=update;; R) ACTION=reinstall;; esac
+elif [ "$NPARTS" -gt 0 ]; then
+	echo
+	echo "  $(describe "$DISK")"
+	echo "  Partitions on this disk:"
+	show_parts all
+	echo
+	if [ "$GPT" != yes ]; then
+		echo "  This disk has an old MBR partition table, so ColorOS cannot be added next to its"
+		echo "  partitions. It can only take the whole disk."
+		echo
+		echo "  E) Erase the WHOLE disk (all the partitions above) and install ColorOS."
+		choose E "Type E"
+	elif [ "$FREE_MIB" -ge "$need_mib" ]; then
+		echo "  F) Install ColorOS into the free (unallocated) space: $(mibtxt "$FREE_MIB")."
+		echo "     The partitions above are kept (Windows keeps working)."
+		echo "  E) Erase the WHOLE disk (all the partitions above) and install ColorOS."
+		choose FE "Type F or E"
+	else
+		echo "  The largest free (unallocated) space on this disk is $(mibtxt "$FREE_MIB"); ColorOS needs"
+		echo "  $needgb GB. To keep Windows, make room first in Windows: Disk Management, right-click"
+		echo "  the Windows (C:) volume, Shrink Volume, so that $needgb GB or more becomes unallocated."
+		echo
+		echo "  E) Erase the WHOLE disk (all the partitions above) and install ColorOS."
+		choose E "Type E"
+	fi
+	[ "$ANS" = F ] && ACTION=free
+fi
+
+# ---------------------------------------------------------------- update (keeps metadata, userdata, frp)
+if [ "$ACTION" = update ]; then
+	for n in super boot_a init_boot_a vendor_boot_a vbmeta_a vbmeta_system_a vbmeta_system_dlkm_a vbmeta_vendor_dlkm_a misc; do
+		[ -n "$(pnum $n)" ] || fail "the ColorOS x86_64 on $DISK has no '$n' partition. Start the installer again and choose E (erase and install)."
+	done
+	have=$(( $(cat "/sys/class/block/$(basename "$(pdev super)")/size") / 2048 ))
+	[ "$have" -ge "$super" ] || fail "this version needs a larger super partition ($super MiB; $DISK has $have MiB). Start the installer again and choose E (erase and install)."
+	# the boot settings chosen at the first install (the screen and the UI of this PC)
+	mount -o ro -t vfat "$(pdev "$ESPN")" /mnt/esp || fail "could not mount the EFI system partition."
+	old=$(cat /mnt/esp/coloros/install.txt)
+	umount /mnt/esp
+	SERIAL=
+	for w in $old; do
+		case "$w" in
+			serial=?*) SERIAL=${w#serial=} ;;
+			screen=?*x?*) W=${w#screen=}; H=${W#*x}; W=${W%x*} ;;
+			ui=phone|ui=tablet) UI=${w#ui=} ;;
+			dpi=[0-9]*) DPI=${w#dpi=} ;;
+		esac
+	done
+	[ -n "$SERIAL" ] || SERIAL=CX$(head -c 5 /dev/urandom | od -An -tx1 | tr -d ' \n' | tr a-f A-F)
+	case "$UI" in phone) CHARS=nosdcard;; *) UI=tablet; CHARS=tablet;; esac
+	PANEL=ORIENTATION_0 ROT=0
+	if [ "$UI" = tablet ] && [ "$W" -gt "$H" ]; then PANEL=ORIENTATION_270 ROT=1; fi
+	echo
+	echo "Updating $DISK (keeping ${W}x${H}, $UI UI, density $DPI)"
+	verify_payload
+	echo "[1/3] Writing the system (about $((super / 1024)) GB; this takes a few minutes)..."
+	cxtool unsparse "$(pdev super)" "$P"/super.img.* 2>&1 || fail "could not write the system."
+	echo "[2/3] Writing the boot images..."
+	{
+		dd if="$P/vbmeta.img" of="$(pdev vbmeta_a)" bs=1M conv=fsync &&
+		dd if="$P/vbmeta_system.img" of="$(pdev vbmeta_system_a)" bs=1M conv=fsync &&
+		dd if="$P/vbmeta_system_dlkm.img" of="$(pdev vbmeta_system_dlkm_a)" bs=1M conv=fsync &&
+		dd if="$P/vbmeta_vendor_dlkm.img" of="$(pdev vbmeta_vendor_dlkm_a)" bs=1M conv=fsync &&
+		dd if="$P/boot.img" of="$(pdev boot_a)" bs=1M conv=fsync &&
+		dd if="$P/init_boot.img" of="$(pdev init_boot_a)" bs=1M conv=fsync &&
+		dd if="$P/vendor_boot.img" of="$(pdev vendor_boot_a)" bs=1M conv=fsync &&
+		dd if=/dev/zero of="$(pdev misc)" bs=1M count=1 conv=fsync
+	} >> $LOG 2>&1 || fail "could not write the boot images."
+	echo "[3/3] Updating the boot loader..."
+	mount -t vfat "$(pdev "$ESPN")" /mnt/esp || fail "could not mount the EFI system partition."
+	write_boot_files >> $LOG 2>&1 || fail "could not copy the boot files."
+	echo "$OLDID -> $(cat "$SRC/coloros_x86.id")" >> /mnt/esp/coloros/update.txt
+	cp $LOG /mnt/esp/coloros/update.log 2>/dev/null
+	umount /mnt/esp
+	if ! efibootmgr 2>/dev/null | grep -q "ColorOS x86"; then
+		echo "      registering ColorOS in the UEFI boot menu"
+		register_boot_entry "$(pnum "$ESPN")"
+	fi
+	sync
+	echo
+	line
+	echo " ColorOS x86_64 on $DISK is updated. The apps and data were kept."
+	echo " Remove the installer USB stick / DVD, then press Enter to restart."
+	echo " The first start takes a little longer than usual."
+	line
+	ask_reboot ""
+fi
+
+# ---------------------------------------------------------------- install: erase, free space or reinstall
+case "$ACTION" in
+erase)
+	mib=$(( $(cat "/sys/block/$DISK/size") / 2048 ))
+	[ "$mib" -ge "$need_mib" ] || fail "$DISK is too small ($((mib / 1024)) GB; at least $needgb GB is needed)."
+	confirm="ALL DATA ON THIS DISK WILL BE ERASED (every partition on it)."
+	;;
+free)
+	[ "$GPT" = yes ] || fail "$DISK has no GPT partition table, so ColorOS cannot be added next to its partitions."
+	[ "$FREE_MIB" -ge "$need_mib" ] || fail "the largest free space on $DISK is $(mibtxt "$FREE_MIB"); at least $needgb GB is needed."
+	confirm="ColorOS goes into the free space ($(mibtxt "$FREE_MIB")). The other partitions are not changed."
+	;;
+reinstall)
+	[ "$CX_MIB" -ge "$need_mib" ] || [ "$FREE_MIB" -ge "$need_mib" ] ||
+		fail "the ColorOS x86_64 partitions ($(mibtxt "$CX_MIB")) are too small for this version (at least $needgb GB) and there is no other free space this large."
+	confirm="ColorOS x86_64 on this disk and its apps and data will be erased. The other partitions are not changed."
+	;;
+esac
+if [ -z "$TARGET" ]; then
+	echo
+	echo "  $(describe "$DISK")"
+	echo
+	echo "$confirm"
+	printf "Type YES (capital letters) to install ColorOS: "
+	read -r ans
+	[ "$ans" = YES ] || ask_reboot "Cancelled. Nothing was changed. Press Enter to restart."
+fi
+echo
+verify_payload
+
+# ---------------------------------------------------------------- partition
+echo
+echo "[1/5] Creating partitions on $DISK..."
+for p in /dev/${DISK}*; do umount "$p" 2>/dev/null; done
+case "$ACTION" in
+erase)
+	{ sgdisk --zap-all "/dev/$DISK"; sgdisk -o "/dev/$DISK"; } >> $LOG 2>&1 || fail "could not partition $DISK."
+	ESPN="EFI system partition"
+	free_block
+	NUMS="1 2 3 4 5 6 7 8 9 10 11 12 13"
+	;;
+reinstall)
+	del=
+	for n in $CXNAMES "ColorOS ESP"; do x=$(pnum "$n"); [ -n "$x" ] && del="$del -d $x"; done
+	echo "removing the old ColorOS x86_64 partitions:$del" >> $LOG
+	sgdisk $del "/dev/$DISK" >> $LOG 2>&1 || fail "could not remove the old ColorOS x86_64 partitions."
+	reread '[ -z "$(pnum super)" ] && [ -z "$(pnum "ColorOS ESP")" ]' || fail "the old ColorOS x86_64 partitions did not go away."
+	ESPN="ColorOS ESP"
+	free_block
+	free_nums || fail "the partition table of $DISK has no room for 13 more partitions."
+	;;
+free)
+	ESPN="ColorOS ESP"
+	free_nums || fail "the partition table of $DISK has no room for 13 more partitions."
+	;;
+esac
+[ "$FREE_MIB" -ge "$need_mib" ] || fail "the free space on $DISK is $(mibtxt "$FREE_MIB"); at least $needgb GB is needed."
+make_parts >> $LOG 2>&1 || fail "could not partition $DISK."
+reread '[ "$(pnum userdata)" = "$N_userdata" ] && [ "$(pnum "$ESPN")" = "$N_esp" ] && [ -b "$(part $N_userdata)" ]' ||
+	fail "the new partitions did not appear."
+sgdisk -p "/dev/$DISK" >> $LOG 2>&1
+check_parts || fail "the new partitions do not have the planned sizes."
+
+echo "[2/5] Writing the system (about $((super / 1024)) GB; this takes a few minutes)..."
+cxtool unsparse "$(part $N_super)" "$P"/super.img.* 2>&1 || fail "could not write the system."
+
+echo "[3/5] Writing the boot images..."
+{
+	dd if="$P/vbmeta.img" of="$(part $N_vbmeta_a)" bs=1M conv=fsync &&
+	dd if="$P/vbmeta_system.img" of="$(part $N_vbmeta_system_a)" bs=1M conv=fsync &&
+	dd if="$P/vbmeta_system_dlkm.img" of="$(part $N_vbmeta_system_dlkm_a)" bs=1M conv=fsync &&
+	dd if="$P/vbmeta_vendor_dlkm.img" of="$(part $N_vbmeta_vendor_dlkm_a)" bs=1M conv=fsync &&
+	dd if="$P/boot.img" of="$(part $N_boot_a)" bs=1M conv=fsync &&
+	dd if="$P/init_boot.img" of="$(part $N_init_boot_a)" bs=1M conv=fsync &&
+	dd if="$P/vendor_boot.img" of="$(part $N_vendor_boot_a)" bs=1M conv=fsync &&
+	dd if=/dev/zero of="$(part $N_misc)" bs=1M count=1 conv=fsync &&
+	dd if=/dev/zero of="$(part $N_frp)" bs=1M count=1 conv=fsync &&
+	dd if=/dev/zero of="$(part $N_metadata)" bs=1M count=64 conv=fsync &&
+	dd if=/dev/zero of="$(part $N_userdata)" bs=1M count=64 conv=fsync
+} >> $LOG 2>&1 || fail "could not write the boot images."
+
+echo "[4/5] Setting up the boot loader..."
+mkfs.vfat -F 32 -n COLOROS "$(part $N_esp)" >> $LOG 2>&1 || fail "could not format the EFI system partition."
+mount -t vfat "$(part $N_esp)" /mnt/esp || fail "could not mount the EFI system partition."
+SERIAL=CX$(head -c 5 /dev/urandom | od -An -tx1 | tr -d ' \n' | tr a-f A-F)
+write_boot_files >> $LOG 2>&1 || fail "could not copy the boot files."
+cp $LOG /mnt/esp/coloros/install.log 2>/dev/null
+umount /mnt/esp
+
+echo "[5/5] Registering ColorOS in the UEFI boot menu..."
+register_boot_entry "$N_esp"
+sync
+
+echo
+line
+echo " ColorOS x86_64 is installed on $DISK."
+echo " Remove the installer USB stick / DVD, then press Enter to restart."
+echo " The first start takes a few minutes (Android prepares the apps)."
+if [ "$ESPN" = "ColorOS ESP" ]; then
+	echo " The other system (e.g. Windows) is still there. ColorOS now starts first; to start"
+	echo " Windows, choose 'Windows' in the ColorOS start menu (shown for 5 seconds), or use"
+	echo " the PC's boot menu (a key such as F12, F11, F9 or Esc right after power-on)."
+fi
+line
+ask_reboot ""

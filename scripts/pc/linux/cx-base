@@ -1,0 +1,79 @@
+#!/bin/bash
+# ColorOS x86 PC (2026-11-28): Linux の土台を始める (chroot の中で root として動く。/odm/bin/cxlinux.sh が呼ぶ)。
+#   - 利用者 user の D-Bus のセッション (/run/user/7000/bus)。アプリごとの画面とデスクトップで共有する
+#     (同じアプリの 2 つ目の起動が 1 つ目に渡されるなど、一般の Linux と同じ動きにするため)
+#   - 日本語入力 (fcitx5)。表には出ない画面 :0 につなぐ。アプリごとの画面にも、開くたびにつなぐ
+#     (cx-app-session が D-Bus で OpenX11Connection を頼む。変換の候補の窓がその画面に出る)
+#   - アプリの一覧を作り直す (cx-apps)
+# 環境は /run/cxlinux.env に書く (アプリごとの画面とデスクトップが読む)
+# 言語と時間帯は Android に合わせる (cxlinux.sh が CX_LOCALE (例 ja-JP・zh-Hans-CN)・CX_TZ (例 Asia/Tokyo) を渡す。2026-12-03)
+set -u
+umask 022
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8
+# Android の言語に合う、用意してある言語 (87_build_pc_linux.sh の LOCALES)。言語_地域、言語だけ、の順に探し、無ければ英語
+pick_lang() {
+  local tag=${CX_LOCALE:-} ll cc have l
+  tag=${tag//-/_}; ll=${tag%%_*}; cc=${tag##*_}
+  case $cc in Hans) cc=CN ;; Hant) cc=TW ;; esac
+  have=$(locale -a 2> /dev/null)
+  if [ -n "$ll" ]; then
+    echo "$have" | grep -qix "${ll}_${cc}\.utf-\?8" && { echo "${ll}_${cc}.UTF-8"; return; }
+    l=$(echo "$have" | grep -i "^${ll}_[a-z]*\.utf-\?8$" | head -1)
+    [ -n "$l" ] && { echo "${l%%.*}.UTF-8"; return; }
+  fi
+  echo en_US.UTF-8
+}
+UI_LANG=$(pick_lang)
+case ${CX_TZ:-} in
+  ''|*..*|*[!A-Za-z0-9/_+-]*) ;;
+  *) if [ -f "/usr/share/zoneinfo/$CX_TZ" ]; then
+       [ "$(readlink /etc/localtime)" = "/usr/share/zoneinfo/$CX_TZ" ] || ln -sf "/usr/share/zoneinfo/$CX_TZ" /etc/localtime
+       echo "$CX_TZ" > /etc/timezone
+     fi ;;
+esac
+RUN=/run/user/7000
+BUS=$RUN/bus
+mkdir -p /tmp/.X11-unix /tmp/.cxvnc /tmp/.cxapps
+chmod 1777 /tmp /tmp/.X11-unix
+chmod 0711 /tmp/.cxvnc
+cat > /run/cxlinux.env <<EOF
+export LANG=$UI_LANG HOME=/home/user USER=user LOGNAME=user SHELL=/bin/bash
+export XDG_RUNTIME_DIR=$RUN DBUS_SESSION_BUS_ADDRESS=unix:path=$BUS
+export XMODIFIERS=@im=fcitx GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx SDL_IM_MODULE=fcitx
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/games
+EOF
+chmod 0644 /run/cxlinux.env
+
+if [ -S /tmp/.X11-unix/X0 ] && [ -S "$BUS" ] && pgrep -u user -x fcitx5 > /dev/null; then
+  echo "state=running"
+  exit 0
+fi
+mkdir -p "$RUN"
+chown user:user "$RUN"
+chmod 0700 "$RUN"
+# 表には出ない画面 :0 (日本語入力の土台)。Xvnc は VNC の受け口が 1 つも無いと起動しない
+# (「No path or port configured for incoming connections」) ので、root だけが開ける UNIX ソケットを置く
+if [ ! -S /tmp/.X11-unix/X0 ]; then
+  rm -f /tmp/.X0-lock /tmp/.cxvnc/base.sock
+  Xvnc :0 -geometry 1024x768 -depth 24 -SecurityTypes None -rfbport -1 -rfbunixpath /tmp/.cxvnc/base.sock \
+    -rfbunixmode 0600 -nolisten tcp -localhost < /dev/null > /tmp/.cxvnc/base.log 2>&1 &
+  for i in $(seq 1 100); do [ -S /tmp/.X11-unix/X0 ] && break; sleep 0.1; done
+fi
+# D-Bus のセッション
+if [ ! -S "$BUS" ]; then
+  su user -s /bin/bash -c ". /run/cxlinux.env; dbus-daemon --session --fork --nopidfile --address=unix:path=$BUS" \
+    < /dev/null > /tmp/.cxvnc/dbus.log 2>&1
+  for i in $(seq 1 50); do [ -S "$BUS" ] && break; sleep 0.1; done
+fi
+# 日本語入力
+if ! pgrep -u user -x fcitx5 > /dev/null; then
+  su user -s /bin/bash -c ". /run/cxlinux.env; export DISPLAY=:0; fcitx5 -d --replace" < /dev/null > /tmp/.cxvnc/fcitx5.log 2>&1
+fi
+# アプリの一覧
+/usr/local/bin/cx-apps > /tmp/.cxvnc/apps.log 2>&1
+if [ -S /tmp/.X11-unix/X0 ] && [ -S "$BUS" ]; then
+  echo "state=running"
+else
+  echo "error=the Linux base session did not start (X0 $( [ -S /tmp/.X11-unix/X0 ] && echo ok || echo ng) / bus $( [ -S "$BUS" ] && echo ok || echo ng))"
+  exit 1
+fi

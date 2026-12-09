@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ColorOS on AOSP x86_64: タブレットとして起動するときの機能フラグ。
+     coloros_x86_formfactor.rc が /system_ext/etc/permissions/coloros_x86_formfactor.xml に重ねる -->
+<oplus-config>
+    <oplus-feature name="oplus.hardware.type.tablet" />
+</oplus-config>

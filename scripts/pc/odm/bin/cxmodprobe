@@ -1,0 +1,16 @@
+#!/system/bin/sh
+# ColorOS x86 PC (2026-11-28): カーネルがドライバーを必要としたとき (request_module) に呼ぶ modprobe
+# (カーネルの設定 CONFIG_MODPROBE_PATH="/odm/bin/cxmodprobe")。一般の Linux の /sbin/modprobe の代わり。
+# 例: HD Audio の制御部のドライバーがコーデックのドライバー (snd-hda-codec-generic など) を、Bluetooth のソケットが
+# Bluetooth の土台 (net-pf-31-proto-1 -> bluetooth) を、Wi-Fi が暗号 (crypto-...) を求める。
+# カーネルは「-q -- <名前か別名>」で呼ぶ。Android の modprobe (別名は modules.alias で引く) で /vendor/lib/modules から読み込む。
+# GPU のドライバーは modules.alias から外してあるので、ここからは読み込まれない (coloros_x86_gpu.sh が選んで読み込む)
+n=
+for a in "$@"; do
+  case "$a" in
+    -*) ;;
+    *) n=$a ;;
+  esac
+done
+[ -n "$n" ] || exit 1
+exec /system/bin/modprobe -q -d /vendor/lib/modules "$n"

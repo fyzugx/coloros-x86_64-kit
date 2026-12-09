@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 15 (targetSdk 35) は、画面を上の帯 (ステータスバーとアクションバー) の下まで広げる (edge-to-edge) ので、
+     そのままでは「拡大/縮小」の見出しと今の値がアクションバーに隠れる。このアプリは広げない (2026-12-03) -->
+<resources>
+    <style name="Theme.CxDisplay" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+    </style>
+</resources>

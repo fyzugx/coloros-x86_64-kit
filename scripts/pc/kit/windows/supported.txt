@@ -1,0 +1,4 @@
+# Firmware tested with the kit: file size sha256 description (the front ends compare the size; the build checks the SHA-256).
+# Other full OTAs of ColorOS 16 (Android 16) can be tried too: the front ends read their metadata.
+CPH2841_16.0.10.500_EX01.zip 10095919994 deab04e9c7daecc464bd940ea4309f80ecd007b4e6cc25cd1030419b43c6e6e1 OPPO Find X9 Ultra (CPH2841), ColorOS 16.0.10.500 (EX01), full OTA
+CPH2797_16.0.10.600_EX01.zip 9297486020 af759cd2b1573197428e2ccb6e6ac1850f36f6d27148b4ec5da125585988e689 OPPO Find X9 (CPH2797), ColorOS 16.0.10.600 (EX01), full OTA

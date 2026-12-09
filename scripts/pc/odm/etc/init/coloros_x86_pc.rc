@@ -1,0 +1,133 @@
+# ColorOS x86 を実機の PC で動かすとき (起動設定 androidboot.coloros_x86.platform=pc) の調整。
+# 81_build_pc_images.sh が PC 用の odm に入れる。仮想端末 (Cuttlefish) の起動では何もしない。
+
+# 文字の画面 (VT) をグラフィックスの状態にし、キーボードの入力を受けないようにする
+# (Android の画面に文字が重なったり、打った文字が裏の文字の画面のシェルに渡ったりしないように)
+on early-init && property:ro.boot.coloros_x86.platform=pc
+    # カーネルがドライバーを必要としたときの modprobe (request_module)。AOSP の init.rc は early-init で空にする
+    # (「Android はモジュールの自動の読み込みを使わない」) ので、その後で PC 版の /odm/bin/cxmodprobe に戻す (2026-11-28)
+    write /proc/sys/kernel/modprobe /odm/bin/cxmodprobe
+    exec_background u:r:su:s0 root root -- /odm/bin/cxtool vt
+    # 画面の合成のしかた (drm_hwcomposer)。client = すべて Android (SurfaceFlinger) で合成して 1 枚にする
+    # (ファームウェアの画面は重ねられる面が 1 枚しかない)。起動設定 androidboot.coloros_x86.hwc_backend で変えられる
+    setprop vendor.hwc.backend_override ${ro.boot.coloros_x86.hwc_backend:-client}
+    # GPU: 画面を出している GPU のドライバーを裏で読み込む (coloros_x86_gpu.sh。下の late-fs・post-fs-data・boot に続く。
+    # 画面の大きさ (拡大/縮小・描画の解像度) は post-fs-data の cxdisplay boot と、起動後の cx_display)
+    exec_background u:r:su:s0 root root -- /system/bin/sh /odm/bin/coloros_x86_gpu.sh load
+
+# GPU: 画面の窓口 (vendor.hwc.drm.device) と、つながっている画面の解像度 (vendor.coloros_x86.screen) を決める。
+# 画面の部品 (class hal・core) が動き出す boot より前
+on late-fs && property:ro.boot.coloros_x86.platform=pc
+    exec u:r:su:s0 root root -- /system/bin/sh /odm/bin/coloros_x86_gpu.sh display
+
+# GPU: Mesa の Vulkan ドライバーが使えるかを確かめる (APEX が使えるようになったあと)。
+# 使えないときは、これまでどおりソフトウェアの描画 (SwiftShader。仮想端末の Vulkan の APEX にある pastel)。
+# 続けて、画面の大きさ (cxdisplay boot) で描画の解像度と密度を決める (SurfaceFlinger と system_server より前)。
+# 決められなかったときはインストール時の密度にする (決めたあとなら、読み取り専用なので何も変わらない)
+on post-fs-data && property:ro.boot.coloros_x86.platform=pc
+    # 時刻: ColorOS は初回起動 (persist.sys.device_first_boot が無い) で、時計が正しくても日付を「ビルドの年の 1 月 1 日
+    # 0:00 + 起動からの時間」に戻す (スマートフォンの工場出荷時の動き。OplusNewNetworkTimeUpdateServiceFeature.checkSystemTime)。
+    # ネットにつながらないとそのままで、その時刻が PC の時計 (RTC) にも書かれる。PC の時計は正しいので、済んだことにする
+    setprop persist.sys.device_first_boot 0
+    # Bluetooth: PC の Bluetooth (hci0) を、Bluetooth HAL (class hal。boot で動き出す) が開くシリアル (/dev/cxbt) に見せる
+    start cx_bt
+    exec u:r:su:s0 root root -- /system/bin/sh /odm/bin/coloros_x86_gpu.sh postfs
+    # 設定の「デバイス情報」のプロセッサー: PC の CPU の名前と数を出す (CPU が 1・2・4・8 個以外だと「シングルコア」と
+    # 出ていた。cxcpuname.sh。2026-11-29)
+    exec u:r:su:s0 root root -- /system/bin/sh /odm/bin/cxcpuname.sh
+    setprop ro.hardware.vulkan pastel
+    # GL: VMware・VirtualBox で 3D が使えれば Mesa (上のスクリプトが決める)。それ以外は ANGLE
+    setprop ro.hardware.egl angle
+    setprop ro.sf.lcd_density ${ro.boot.coloros_x86.lcd_density:-240}
+
+# 画面の大きさ (cxdisplay daemon): 起動が終わったら常駐し、キーボード (Ctrl + Alt + ＋/−/0)・マウスのホイール
+# (Ctrl + Alt を押しながら)・アプリ「画面の大きさ」からの指示で、拡大/縮小と描画の解像度を変える
+service cx_display /odm/bin/cxdisplay daemon
+    user root
+    group root input system
+    seclabel u:r:su:s0
+    disabled
+
+on property:sys.boot_completed=1 && property:ro.boot.coloros_x86.platform=pc
+    start cx_display
+    start cx_linux
+    start cx_sidebar
+
+# ColorOS のスマートサイドバーの取っ手が画面の端から外れて取り残されたら (縦向きのときに位置を決めて、横向きに
+# 追いつかなかったとき)、サイドバーを起動し直す。常駐して 30 秒ごとに軽く見る (scripts/pc/odm/bin/cxsidebar.sh。2026-11-28)
+service cx_sidebar /system/bin/sh /odm/bin/cxsidebar.sh
+    user root
+    group root system
+    seclabel u:r:su:s0
+    oneshot
+    disabled
+
+# Linux (chroot) を始める・止める常駐プログラム (scripts/pc/cxlinux.c)。アプリ「Linux」から頼まれたときだけ
+# Linux を動かす (それまでは待っているだけ)。自分だけのマウント名前空間で動かす (namespace mnt: / を rslave にする):
+# Android の / は rshared で、chroot の /dev に /dev をつなぐと Android の /dev と対になり、/dev/pts をつないで外すと
+# Android 側の /dev/pts まで外れることがある (WSL で同じことが起きた。2026-12-03)。chroot のマウントは Android から
+# 見えなくなるが、アプリとやり取りするソケットとアプリの一覧は /data/cxlinux/sock と apps の実体にあるので変わらない
+service cx_linux /odm/bin/cxlinux
+    user root
+    group root system
+    seclabel u:r:su:s0
+    namespace mnt
+    disabled
+
+# Bluetooth の橋渡し (scripts/pc/cxbt.c)。hci0 が無い PC では待ち続ける (USB の Bluetooth を挿せば使える)
+service cx_bt /odm/bin/cxbt /dev/cxbt 0
+    user root
+    group root bluetooth net_bt_admin
+    capabilities NET_ADMIN NET_RAW CHOWN FOWNER
+    seclabel u:r:su:s0
+    disabled
+
+# 画面の明るさ (ライトの HAL。scripts/pc/cxlights.c)。宣言 (/odm/etc/vintf/manifest/cxlights.xml) があるので、system_server は
+# これを待つ。バックライトの無い PC では何もしない
+service vendor.cx_lights /odm/bin/cxlights
+    class hal
+    user root
+    group root system
+    seclabel u:r:su:s0
+
+# 開発用のシェル (console) は文字の画面で動くので止める (調べるときは起動設定を androidboot.coloros_x86.console=on にして、
+# androidboot.console=ttyS0 などで別の場所に出す)
+on property:ro.debuggable=1 && property:ro.boot.coloros_x86.console=off
+    stop console
+
+# 仮想マシンの「絶対位置のマウス」(VMware の VMMouse・QEMU や VirtualBox の USB タブレット) を、Android がマウスとして
+# 扱える入力「ColorOS x86 Pointer」に直す (scripts/pc/cxmouse.c。2026-11-28)。Android はそのままではタッチパッドとみなして
+# カーソルもクリックも効かない。実機のマウス・タッチパッドには何もしない (当てはまる入力が無ければ待っているだけ)
+service cx_mouse /odm/bin/cxmouse
+    user root
+    group root input uhid
+    seclabel u:r:su:s0
+    disabled
+
+# 仮想端末の外 (ホスト) とつなぐための常駐プログラムは、PC では相手がいないので止める
+on boot && property:ro.boot.coloros_x86.platform=pc
+    start cx_mouse
+    # GPU: SurfaceFlinger が GPU で動き続けるかを見張る (落ち続けたら GPU を使わずに起動し直す)
+    exec_background u:r:su:s0 root root -- /system/bin/sh /odm/bin/coloros_x86_gpu.sh watch
+    stop socket_vsock_proxy
+    stop metrics_helper
+    stop coloros_x86_mouse
+    # ログをホスト用のシリアル (/dev/hvc2) に書く
+    stop seriallogging
+
+# 調べるとき (androidboot.coloros_x86.console=on) は、Android のログ・カーネルのログ・異常終了の記録を 15 秒ごとに
+# /metadata/cxlog に保存する (/metadata は暗号化されないので、止めたあとにほかのパソコンからでも読める)
+on post-fs && property:ro.boot.coloros_x86.console=on
+    start cx_logsave
+
+# 調べるときは adb をネットワーク (5555 番) でも受け付ける (ふだんの起動では受け付けない)
+on early-init && property:ro.boot.coloros_x86.console=on
+    setprop service.adb.tcp.port 5555
+
+# 異常終了の記録 (tombstone) は新しい 5 個だけ (/metadata は 64 MB。データ領域の暗号化の情報も置かれる。落ち続けると
+# 1 個 0.4 MB の記録が 100 個以上でき、全部写すと /metadata があふれた。Find X9 の試験・2026-12-04)
+service cx_logsave /system/bin/sh -c "mkdir -p /metadata/cxlog; while true; do logcat -b all -d -v threadtime > /metadata/cxlog/logcat.txt 2>&1; dmesg > /metadata/cxlog/dmesg.txt 2>&1; rm -f /metadata/cxlog/tombstone_*; cd /data/tombstones && ls -t | grep -v pb | head -n 5 | xargs -I {} cp {} /metadata/cxlog/; cd /; getprop > /metadata/cxlog/props.txt; sync; sleep 15; done"
+    user root
+    group root log system
+    seclabel u:r:su:s0
+    disabled

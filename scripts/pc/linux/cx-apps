@@ -1,0 +1,187 @@
+#!/usr/bin/python3
+"""ColorOS x86 PC (2026-11-28): Linux のアプリの一覧を作る (アプリ「Linux」の一覧の画面と、ホーム画面のアイコン用)。
+
+/usr/share/applications などの .desktop から、画面のあるアプリを選び (設定の画面・デスクトップの部品などは除く)、
+/var/lib/cxlinux/apps/apps.tsv (id・名前 (日本語があれば日本語)・アイコン・説明・起動のコマンド) と、アイコン <id>.png
+(192 ピクセル) を書く。cx-base が Linux を始めるたびに、apt がパッケージを入れ・消したあとにも動く
+(/etc/apt/apt.conf.d/99cxlinux-apps)。Android の側からはコマンドを受け取らず、cx-app-session がこの一覧から id で引く
+"""
+import configparser
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+
+OUT = "/var/lib/cxlinux/apps"
+DIRS = ["/usr/share/applications", "/usr/local/share/applications", "/home/user/.local/share/applications"]
+
+
+def ui_langs():
+    """The names are shown in the language Linux runs in (cx-base sets LANG from the Android language, 2026-12-03)."""
+    lang = ""
+    try:
+        with open("/run/cxlinux.env", encoding="utf-8") as f:
+            m = re.search(r"\bLANG=(\S+)", f.read())
+            lang = m.group(1) if m else ""
+    except OSError:
+        pass
+    lang = (lang or os.environ.get("LANG", "")).split(".")[0]
+    if not lang or lang in ("C", "POSIX"):
+        return []
+    return [lang, lang.split("_")[0]]
+
+
+LANGS = ui_langs()
+# 一覧に出さないもの: デスクトップ全体の部品・ほかの項目と同じもの・ここでは意味の無いもの
+EXCLUDE = {
+    "xfce4-session-logout", "xfce4-about", "xfce4-run", "xfce4-appfinder", "panel-preferences", "panel-desktop-handler",
+    "xfce4-file-manager", "xfce4-mail-reader", "xfce4-web-browser", "xfce4-terminal-emulator", "org.fcitx.Fcitx5",
+    "fcitx5-wayland-launcher", "im-config", "thunar-bulk-rename", "thunar-settings", "xfce4-terminal-settings",
+    "org.xfce.mousepad-settings", "debian-uxterm", "debian-xterm",
+}
+# tools that come along with other packages (FLTK's GUI designer, v4l-utils' Qt test programs, TigerVNC's viewer)
+EXCLUDE_RE = re.compile(r"^(fluid[0-9.]*|qv4l2|qvidcap|vncviewer|xterm|uxterm)$")
+SKIP_CATEGORIES = {"Settings", "X-XFCE-SettingsDialog", "X-XFCE-PersonalSettings", "X-XFCE-HardwareSettings",
+                   "X-XFCE-SystemSettings", "DesktopSettings", "Screensaver"}
+ICON_SIZE = 192
+
+
+def index_icons():
+    """アイコンの名前 -> [(優先度, パス)]。大きい PNG と SVG を優先する"""
+    idx = {}
+    roots = ["/usr/share/icons", "/usr/share/pixmaps", "/home/user/.local/share/icons"]
+    theme_rank = {"hicolor": 0, "elementary-xfce": 1, "Adwaita": 2}
+    for root in roots:
+        for d, _, files in os.walk(root):
+            for f in files:
+                stem, ext = os.path.splitext(f)
+                if ext not in (".png", ".svg"):
+                    continue
+                path = os.path.join(d, f)
+                rel = os.path.relpath(path, root).split(os.sep)
+                theme = rel[0] if root == "/usr/share/icons" and len(rel) > 1 else ""
+                size = 0
+                for part in rel:
+                    m = re.match(r"^(\d+)(x\d+)?(@\d)?$", part)
+                    if m:
+                        size = int(m.group(1))
+                    elif part == "scalable":
+                        size = 1000
+                if ext == ".svg" and size == 0:
+                    size = 1000
+                if "symbolic" in path:
+                    size = 1
+                # 192 に近い・大きいほど良い。テーマは hicolor (アプリ本来のアイコン) を先に
+                score = (-(min(size, 512)), theme_rank.get(theme, 5))
+                idx.setdefault(stem, []).append((score, path))
+    for v in idx.values():
+        v.sort()
+    return idx
+
+
+def render_icon(src, dst):
+    try:
+        if src.endswith(".svg"):
+            subprocess.run(["rsvg-convert", "-w", str(ICON_SIZE), "-h", str(ICON_SIZE), "-a", "-o", dst, src],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+        else:
+            shutil.copyfile(src, dst)
+        os.chmod(dst, 0o644)
+        return True
+    except Exception:
+        return False
+
+
+def localized(entry, key):
+    for lang in LANGS:
+        v = entry.get(f"{key}[{lang}]")
+        if v:
+            return v
+    return entry.get(key, "")
+
+
+def command(entry):
+    exe = entry.get("Exec", "")
+    exe = re.sub(r"%[fFuUdDnNvm]", "", exe)
+    exe = re.sub(r"%[ick]", "", exe).replace("%%", "%").strip()
+    if not exe:
+        return ""
+    if entry.get("Terminal", "false").lower() == "true":
+        exe = "xfce4-terminal -x " + exe
+    return exe
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    os.chmod(OUT, 0o755)
+    icons = index_icons()
+    seen, rows = set(), []
+    for d in DIRS:
+        if not os.path.isdir(d):
+            continue
+        for f in sorted(os.listdir(d)):
+            if not f.endswith(".desktop"):
+                continue
+            did = re.sub(r"[^A-Za-z0-9._-]", "_", f[:-len(".desktop")])
+            if did in seen or did in EXCLUDE or EXCLUDE_RE.match(did):
+                continue
+            cp = configparser.RawConfigParser(strict=False, interpolation=None)
+            cp.optionxform = str
+            try:
+                cp.read(os.path.join(d, f), encoding="utf-8")
+                e = cp["Desktop Entry"]
+            except Exception:
+                continue
+            if e.get("Type", "") != "Application" or e.get("NoDisplay", "false").lower() == "true" \
+                    or e.get("Hidden", "false").lower() == "true":
+                continue
+            only = [x for x in e.get("OnlyShowIn", "").split(";") if x]
+            notin = [x for x in e.get("NotShowIn", "").split(";") if x]
+            if (only and "XFCE" not in only) or "XFCE" in notin:
+                continue
+            cats = set(x for x in e.get("Categories", "").split(";") if x)
+            if cats & SKIP_CATEGORIES:
+                continue
+            tryexec = e.get("TryExec", "")
+            if tryexec and not shutil.which(tryexec):
+                continue
+            cmd = command(e)
+            if not cmd:
+                continue
+            seen.add(did)
+            name = localized(e, "Name") or did
+            comment = localized(e, "Comment") or localized(e, "GenericName")
+            icon_file = ""
+            icon = e.get("Icon", "")
+            src = None
+            if icon.startswith("/") and os.path.exists(icon):
+                src = icon
+            elif icon:
+                cand = icons.get(icon) or icons.get(os.path.splitext(icon)[0])
+                if cand:
+                    src = cand[0][1]
+            if src and render_icon(src, os.path.join(OUT, did + ".png.tmp")):
+                os.replace(os.path.join(OUT, did + ".png.tmp"), os.path.join(OUT, did + ".png"))
+                icon_file = did + ".png"
+            clean = lambda s: s.replace("\t", " ").replace("\n", " ").strip()   # noqa: E731
+            rows.append((name.lower(), [did, clean(name), icon_file, clean(comment), clean(cmd)]))
+    rows.sort()
+    tmp = os.path.join(OUT, "apps.tsv.tmp")
+    with open(tmp, "w", encoding="utf-8") as out:
+        for _, r in rows:
+            out.write("\t".join(r) + "\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, os.path.join(OUT, "apps.tsv"))
+    # 消えたアプリのアイコンを消す
+    keep = {r[1][2] for r in rows if r[1][2]}
+    for f in os.listdir(OUT):
+        if f.endswith(".png") and f not in keep:
+            os.remove(os.path.join(OUT, f))
+    if "--quiet" not in sys.argv:
+        print(f"{len(rows)} apps -> {OUT}/apps.tsv")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,52 @@
+# ===== ColorOS on AOSP x86_64 の上書き設定 (70_build_coloros_x86.sh が /product/etc/build.prop の最後に足す)
+# product の build.prop は最後に読まれるので、ここに書いた値が優先される
+
+# ABI: x86_64 が本来の ABI。arm64 のネイティブライブラリを持つアプリは、ネイティブブリッジ (libcolorosx86.so) が
+# ARM 翻訳層 (libndk_translation、あれば) に中継して翻訳実行する。翻訳層が無いか失敗したときは空実装にする
+ro.product.cpu.abi=x86_64
+ro.product.cpu.abilist=x86_64,arm64-v8a
+ro.product.cpu.abilist64=x86_64,arm64-v8a
+ro.product.cpu.abilist32=
+ro.dalvik.vm.native.bridge=libcolorosx86.so
+# arm64 扱いのアプリの DEX も x86_64 向けにコンパイルする
+ro.dalvik.vm.isa.arm64=x86_64
+# x86_64 → x86_64 の対応も書いておく (中身は変わらない)。PackageManager は ro.dalvik.vm.isa.<isa> が無い ABI を
+# 「ネイティブ対応」とみなし、multiArch アプリ (GmsCore など) にその ABI のライブラリが無いと入れてくれない。
+# GmsCore が入らないと、その権限を前提にした分割権限の設定で system_server が落ちる
+ro.dalvik.vm.isa.x86_64=x86_64
+ro.enable.native.bridge.exec=0
+
+# 調べやすいように adb を root で、認証なしで使う (個人の実験用)
+ro.debuggable=1
+ro.adb.secure=0
+service.adb.root=1
+persist.sys.usb.config=adb
+
+# OplusAppWatchdog などの OPPO の監視を止める (工場エージングテスト扱い)
+persist.sys.agingtest=1
+# 初期設定 (ColorOS の bootreg と Google の SetupWizard)。飛ばすかどうか (ro.setupwizard.mode) はここに書かず、起動設定の
+# androidboot.setupwizard_mode で決める (Cuttlefish の vendor の init が移す。仮想端末の launch_cvd の既定と PC の
+# 「初期設定を飛ばす」起動項目は DISABLED。coloros_x86_firstboot.sh の 1 を参照)
+# Google の初期設定は、スマートフォン用の値 (true) のままだと画面を縦向き (回転 0) に固定し続け、横長の PC では
+# 初期設定の画面がすべて横倒しになる (2026-12-05)
+ro.setupwizard.rotation_locked=false
+# 別のスマートフォンからのコピー (Quick Start。Bluetooth が要る) と eSIM の手順は、Bluetooth も SIM も無いと
+# 「キャンセル」扱いになり、前の画面 (規約・Wi-Fi) に戻されて先へ進めない (2026-12-04)
+setupwizard.feature.enable_quick_start_flow=false
+setupwizard.feature.esim_enabled=false
+persist.sys.timezone=Asia/Tokyo
+
+# OPPO のオーディオ HAL にだけある拡張 (IHalAdapterVendorExtension) を AOSP の audioserver に待たせない。
+# true のままだと audioserver が起動時に永久に待ち、AudioService ごと system_server が止まる
+ro.audio.ihaladaptervendorextension_enabled=false
+# OPPO 独自の空間オーディオ (spatializer_type=oplus) は AOSP の audioserver に無い
+ro.audio.spatializer_enabled=false
+# SurfaceFlinger は AOSP / Cuttlefish の既定の動きにする (実機の Qualcomm 向けの指定を外す)
+debug.sf.latch_unsignaled=0
+debug.sf.enable_hwc_vds=0
+# 画面の密度 (ro.sf.lcd_density) はここに書かない。起動スクリプトが解像度に合わせて --dpi で渡し、
+# Cuttlefish の vendor の init が入れる (ColorOS の 640 は 70_build_coloros_x86.sh が消す)
+# SystemUI のぼかしの段階 (1 高 / 2 中 / 3 低 = 軽量 OS 向け)。高・中は、通知シェードなどの背景を
+# ぼかしサービス (com.oplus.blur。OPPO 版 SurfaceFlinger と GPU 前提) が作るが、この環境では描かれず背景が透明になる
+# (下の画面の文字と重なる)。低は SystemUI が自分で壁紙をぼかした背景を描くので、こちらを使う
+debug.systemui.gaussblur_level=3

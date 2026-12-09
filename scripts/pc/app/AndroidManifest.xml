@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 画面の大きさ (ColorOS x86 PC): 拡大/縮小と描画の解像度を変えるアプリ。86_build_pc_tools.sh が作り、
+     81_build_pc_images.sh が /odm/app に入れる。実際に変えるのは root の常駐プログラム cxdisplay (scripts/pc/cxdisplay.c) -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.coloros_x86.display">
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:theme="@style/Theme.CxDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- キーボード (Ctrl + Alt + ＋/−) で変えたときに、cxdisplay が今の値を表示させる -->
+        <receiver
+            android:name=".OsdReceiver"
+            android:exported="true" />
+    </application>
+</manifest>

@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Linux (ColorOS x86 PC。2026-11-28): Debian (chroot) のアプリを ColorOS のアプリのように使う (Chromebook の Linux と同じ考え方)。
+     86_build_pc_tools.sh が作り、81_build_pc_images.sh が /odm/app に入れる。Linux を始める・止めるのは root の常駐プログラム
+     cxlinux (scripts/pc/cxlinux.c と scripts/pc/odm/bin/cxlinux.sh)。画面は Linux の中の Xvnc から UNIX ソケットで受け取る
+       MainActivity  : Linux のアプリの一覧 (ランチャーのアイコン「Linux」)
+       AppActivity   : Linux のアプリ 1 つを ColorOS の窓 1 つで (アプリごとに別の「最近のアプリ」の項目)
+       LinuxActivity : Linux のデスクトップ (XFCE) 全体
+       LinuxService  : Linux の窓が開いている間の前面のサービス (「最近のアプリ」で窓を消しても、Linux に「閉じて」と頼めるように) -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.coloros_x86.linux">
+
+    <!-- Linux の窓が開いている間の前面のサービス (LinuxService) と、その通知 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".AppActivity"
+            android:autoRemoveFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode|fontScale"
+            android:documentLaunchMode="intoExisting"
+            android:exported="true"
+            android:resizeableActivity="true"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:windowSoftInputMode="stateAlwaysHidden" />
+
+        <activity
+            android:name=".LinuxActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode|fontScale"
+            android:exported="false"
+            android:label="@string/desktop_title"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:windowSoftInputMode="stateAlwaysHidden" />
+
+        <service
+            android:name=".LinuxService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the app alive while Linux (chroot) app windows are open, so closing a window can ask the Linux app to close" />
+        </service>
+    </application>
+</manifest>

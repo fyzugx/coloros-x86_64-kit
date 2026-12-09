@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- アプリ「画面の大きさ」の文 (英語。Android の言語が日本語なら values-ja を使う。2026-12-03) -->
+<resources>
+    <string name="app_name">Display size</string>
+
+    <string name="scale_title">Scale</string>
+    <string name="scale_note" formatted="false">The size of everything on the screen: text, buttons and apps. 100% is the standard size for this screen\'s resolution (things look the same size at any resolution). Home screen icons keep their size.</string>
+    <string name="scale_plus">+</string>
+    <string name="scale_reset" formatted="false">Reset to 100%</string>
+    <string name="scale_keys" formatted="false">You can also use the keyboard: Ctrl + Alt + Plus to zoom in, Ctrl + Alt + Minus to zoom out and Ctrl + Alt + 0 for 100%. Turning the mouse wheel while holding Ctrl + Alt works too.</string>
+
+    <string name="res_title">Rendering resolution</string>
+    <string name="res_auto_button">Reset to automatic</string>
+    <string name="reboot_now">Restart now</string>
+    <string name="res_note">How finely Android draws the screen. When it differs from the screen\'s resolution, the picture is scaled to fill the screen. Lower is smoother but a little blurry; higher is sharper but heavier. Text and button sizes stay the same. A change takes effect from the next start (so the home screen matches it too). Automatic: the screen\'s own resolution when the GPU draws, and at most 1920 × 1200 on large screens when the CPU draws.</string>
+    <string name="res_pending">From the next start, Android will draw at %1$d × %2$d (now %3$d × %4$d)</string>
+    <string name="res_same">Same as the screen (no scaling)</string>
+    <string name="res_up">%1$d%% of the screen (scaled up to fit the screen)</string>
+    <string name="res_down">%1$d%% of the screen (scaled down to fit the screen)</string>
+    <string name="res_auto">Automatic · %1$s</string>
+    <string name="res_auto_cpu">%1$s. Kept lighter because the CPU is drawing</string>
+
+    <string name="info">Screen: %1$d × %2$d (%3$s) · density %4$s dpi (100%% = %5$s dpi)</string>
+    <string name="drawn_gpu">drawn by the GPU</string>
+    <string name="drawn_cpu">drawn by the CPU</string>
+    <string name="error_failed">Could not change it: %1$s</string>
+    <string name="error_service">Cannot reach the display service (cxdisplay): %1$s</string>
+
+    <string name="osd_scale">Display scale: %1$d%%</string>
+</resources>
