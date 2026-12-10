@@ -9,6 +9,9 @@ a USB stick.
 > build downloads the remaining parts from their official sources. The ISO you build contains OPPO's and Google's
 > software: keep it for your own use and **do not share it**.
 
+> **Made with AI.** Most of the scripts and code in this repository, and much of this README, were written with
+> Claude (Anthropic's AI model). The author directed the work and tested the results in virtual machines and on a real laptop.
+
 ## What you get
 
 - ColorOS 16 running natively on x86-64 (not an emulator): an AOSP x86_64 base with the ColorOS system, apps and UI on top

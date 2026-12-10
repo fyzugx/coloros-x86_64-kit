@@ -5,6 +5,9 @@ UNOFFICIAL. Not affiliated with, endorsed by or supported by OPPO or Google. Col
 This kit contains no OPPO or Google software. You supply the OTA zip yourself; the build downloads the rest
 from official sources. The ISO you build contains OPPO's and Google's software: keep it for your own use, do not share it.
 
+MADE WITH AI. Most of the scripts and code in this kit were written with Claude (Anthropic's AI model). The author
+directed the work and tested the results in virtual machines and on a real laptop.
+
 WHAT YOU NEED
   - One of:
       Windows 10 (2004 or later) or Windows 11, 64-bit, on an Intel/AMD PC, with virtualization turned on
